@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
-type Message = { role: "user" | "assistant"; content: string };
+type ToolStep = { id: string; name: string; args: string; result?: string };
+type Message = {
+  role: "user" | "assistant";
+  content: string;
+  tools?: ToolStep[];
+};
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
 
@@ -14,11 +19,10 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  function appendToLast(text: string) {
+  function updateLast(fn: (m: Message) => Message) {
     setMessages((prev) => {
       const copy = [...prev];
-      const last = copy[copy.length - 1];
-      copy[copy.length - 1] = { ...last, content: last.content + text };
+      copy[copy.length - 1] = fn(copy[copy.length - 1]);
       return copy;
     });
   }
@@ -36,7 +40,9 @@ export default function App() {
       const res = await fetch(`${API_URL}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({
+          messages: history.map(({ role, content }) => ({ role, content })),
+        }),
       });
       if (!res.ok || !res.body) throw new Error("Request failed");
 
@@ -54,13 +60,32 @@ export default function App() {
 
         for (const part of parts) {
           if (!part.startsWith("data: ")) continue;
-          const event = JSON.parse(part.slice(6));
-          if (event.type === "text") appendToLast(event.delta);
-          if (event.type === "error") appendToLast("\n[Something went wrong]");
+          const ev = JSON.parse(part.slice(6));
+
+          if (ev.type === "text") {
+            updateLast((m) => ({ ...m, content: m.content + ev.delta }));
+          } else if (ev.type === "tool_called") {
+            updateLast((m) => ({
+              ...m,
+              tools: [...(m.tools ?? []), { id: ev.id, name: ev.name, args: ev.args }],
+            }));
+          } else if (ev.type === "tool_result") {
+            updateLast((m) => ({
+              ...m,
+              tools: (m.tools ?? []).map((t) =>
+                t.id === ev.id ? { ...t, result: ev.result } : t
+              ),
+            }));
+          } else if (ev.type === "error") {
+            updateLast((m) => ({ ...m, content: m.content + `\n[${ev.message}]` }));
+          }
         }
       }
     } catch {
-      appendToLast("[Could not reach the server. Is it running?]");
+      updateLast((m) => ({
+        ...m,
+        content: m.content + "[Could not reach the server. Is it running?]",
+      }));
     } finally {
       setLoading(false);
     }
@@ -76,21 +101,37 @@ export default function App() {
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {messages.length === 0 && (
             <p className="mt-20 text-center text-gray-400">
-              Ask me anything to get started.
+              Try: "What time is it in Tokyo?"
             </p>
           )}
-          {messages.map((m, i) => (
-            <div
-              key={i}
-              className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-2 ${
-                m.role === "user"
-                  ? "self-end bg-blue-600 text-white"
-                  : "self-start border bg-white text-gray-900"
-              }`}
-            >
-              {m.content || (loading && i === messages.length - 1 ? "..." : "")}
-            </div>
-          ))}
+
+          {messages.map((m, i) => {
+            const isLast = i === messages.length - 1;
+            return (
+              <div
+                key={i}
+                className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-2 ${
+                  m.role === "user"
+                    ? "self-end bg-blue-600 text-white"
+                    : "self-start border bg-white text-gray-900"
+                }`}
+              >
+                {m.tools?.map((t) => (
+                  <div
+                    key={t.id}
+                    className="mb-2 rounded-lg bg-gray-100 px-3 py-2 font-mono text-xs text-gray-600"
+                  >
+                    <div>🔧 {t.name}({t.args})</div>
+                    <div className="mt-1 text-gray-500">
+                      {t.result ? `→ ${t.result}` : "running..."}
+                    </div>
+                  </div>
+                ))}
+                {m.content ||
+                  (loading && isLast && !m.tools?.length ? "..." : "")}
+              </div>
+            );
+          })}
           <div ref={bottomRef} />
         </div>
       </main>

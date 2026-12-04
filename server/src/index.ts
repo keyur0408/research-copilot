@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { OpenAIProvider } from "./llm/openai.js";
+import { runAgent } from "./agent.js";
 import type { Message } from "./llm/types.js";
 
 const app = express();
@@ -20,13 +21,21 @@ app.get("/health", (_req, res) => {
 });
 
 app.post("/chat", async (req, res) => {
-  const messages: Message[] = req.body.messages ?? [];
+  const raw = req.body.messages;
 
-  if (!Array.isArray(messages) || messages.length === 0) {
+  if (!Array.isArray(raw) || raw.length === 0) {
     res.status(400).json({ error: "messages required" });
     return;
   }
-  const recent = messages.slice(-20); // cap history to limit cost
+
+  // Only accept plain user/assistant text from the client
+  const history: Message[] = raw
+    .filter(
+      (m: any) =>
+        (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string"
+    )
+    .slice(-20)
+    .map((m: any) => ({ role: m.role, content: m.content }));
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
@@ -34,12 +43,12 @@ app.post("/chat", async (req, res) => {
   res.flushHeaders();
 
   try {
-    for await (const event of llm.chat(recent)) {
+    for await (const event of runAgent(llm, history)) {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
   } catch (err) {
     console.error(err);
-    res.write(`data: ${JSON.stringify({ type: "error", message: "LLM request failed" })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: "error", message: "Agent failed" })}\n\n`);
   } finally {
     res.end();
   }
